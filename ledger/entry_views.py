@@ -131,8 +131,19 @@ def _save_expense(expense, form):
         expense.attachment = data["attachment"]
     expense.save()
     water = metered and expense.category.allows_metering and not expense.category.gas_tariff
-    if water != expense.baseline.get("dual_water", False):
-        expense.baseline["dual_water"] = water
+    baseline = expense.baseline.copy()
+    if water:
+        baseline["dual_water"] = True
+    else:
+        baseline.pop("dual_water", None)
+    if water and data["common_previous"] is not None:
+        baseline["common_water_meter"] = {
+            "previous": str(data["common_previous"]), "current": str(data["common_current"]),
+        }
+    else:
+        baseline.pop("common_water_meter", None)
+    if baseline != expense.baseline:
+        expense.baseline = baseline
         expense.save(update_fields=["baseline"])
     expense.shares.all().delete()
     rows = []

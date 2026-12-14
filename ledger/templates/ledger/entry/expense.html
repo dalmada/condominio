@@ -51,6 +51,11 @@
             </div>
         </div>
         {% include "ledger/entry/participants.html" %}
+        <fieldset class="entry-group form-grid" data-for-rule="measured" data-water-only{% if not form.common_water_enabled %} hidden{% endif %}>
+            <legend>Medidor de água das áreas comuns</legend>
+            {% include "ledger/entry/field.html" with field=form.common_previous %}
+            {% include "ledger/entry/field.html" with field=form.common_current %}
+        </fieldset>
         <div data-gas-summary data-price-cents="{{ gas_price_cents }}" hidden>
             <strong>Total do gás</strong>
             <output data-gas-total></output>

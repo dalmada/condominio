@@ -7,7 +7,7 @@ from django.db import transaction
 from django.db.models import Sum
 from django.utils import timezone
 
-from .allocation import allocate
+from .allocation import allocate, allocate_water_with_common
 from .models import AuditEvent, Closing, Expense, ExpenseShare, Payment, Period, Rule, Statement, Unit
 
 
@@ -88,7 +88,14 @@ def _expense_row(expense, units, original):
     if expense.category.gas_tariff and expense.rule == Rule.MEASURED:
         entry["is_gas"] = True
     allocation_shares = shares
+    common_meter = expense.baseline.get("common_water_meter") if expense.rule == Rule.MEASURED else None
+    common_usage = None
     try:
+        if common_meter:
+            common_usage = Decimal(common_meter["current"]) - Decimal(common_meter["previous"])
+            if common_usage < 0:
+                raise ValidationError("A leitura atual do medidor das áreas comuns é inferior à anterior.")
+            entry["common_water_volume"] = str(common_usage)
         if metered and expense.baseline.get("dual_water"):
             allocation_shares = {}
             for code, share in shares.items():
@@ -108,6 +115,8 @@ def _expense_row(expense, units, original):
         ):
             usage = sum(Decimal(share["current_reading"]) - Decimal(share["previous_reading"])
                         for share in allocation_shares.values())
+            if common_usage is not None:
+                usage += common_usage
             entry["measured_volume"] = str(usage)
             if entry.get("is_gas") and usage > 0:
                 try:
@@ -127,9 +136,21 @@ def _expense_row(expense, units, original):
             raise ValidationError("Informe o período de consumo correspondente às leituras e à fatura.")
         if not expense.override_reason.strip() and not _matches_default(expense, rows):
             raise ValidationError("Aprove e justifique a regra ou a participação específica deste lançamento.")
-        entry["allocations"] = allocate(expense.amount_cents, expense.rule, allocation_shares,
-                                        fixed_cents=expense.fixed_cents, invoice_volume=expense.invoice_volume,
-                                        variance_action=expense.variance_action, variance_reason=expense.variance_reason)
+        if common_usage is None:
+            entry["allocations"] = allocate(expense.amount_cents, expense.rule, allocation_shares,
+                                            fixed_cents=expense.fixed_cents, invoice_volume=expense.invoice_volume,
+                                            variance_action=expense.variance_action, variance_reason=expense.variance_reason)
+        else:
+            private, common = allocate_water_with_common(
+                expense.amount_cents, expense.invoice_volume,
+                {code: Decimal(share["current_reading"]) - Decimal(share["previous_reading"])
+                 for code, share in allocation_shares.items()},
+                common_usage, [unit["code"] for unit in units.values()],
+            )
+            entry["common_water_allocations"] = common
+            entry["allocations"] = {code: private.get(code, 0) + amount for code, amount in common.items()}
+            for code, amount in private.items():
+                entry["water_calculations"][code]["cents"] = amount
     except ValidationError as exc:
         entry["error"] = " ".join(exc.messages)
     return entry
@@ -195,8 +216,20 @@ def _statement_items(snapshot, code):
             continue
         item = {field: entry.get(field) for field in ("id", "category_id", "category", "description", "supplier", "service_on",
                                                    "rule", "rule_label", "amount_cents")}
-        item.update(share_cents=entry["allocations"][code], criterion=_criterion(entry, code))
-        items.append(item)
+        common = entry.get("common_water_allocations")
+        if code in entry["shares"]:
+            item.update(share_cents=entry["allocations"][code] - (common[code] if common else 0),
+                        criterion=_criterion(entry, code))
+            if common:
+                item["amount_cents"] -= sum(common.values())
+            items.append(item)
+        if common:
+            items.append({
+                **item, "description": "Água das áreas comuns", "rule": Rule.EQUAL,
+                "rule_label": Rule.EQUAL.label,
+                "criterion": f"{_br(entry['common_water_volume'])} m³ divididos entre os quatro apartamentos",
+                "amount_cents": sum(common.values()), "share_cents": common[code],
+            })
     return items
 
 

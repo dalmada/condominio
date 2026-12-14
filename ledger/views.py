@@ -88,6 +88,9 @@ def overview(request, period, unit_id=None):
         incomplete = False
         provisional = False
         for row in rows:
+            common = row.get("common_water_allocations", {})
+            if code in common:
+                items.append({"category": "Água das áreas comuns", "rule": "Divisão igualitária", "amount": common[code]})
             if code not in row["participants"]:
                 continue
             amount = row["allocations"].get(code)
@@ -106,7 +109,8 @@ def overview(request, period, unit_id=None):
                 if share["current_reading"] is not None and share["previous_reading"] is not None:
                     gas_volume = Decimal(share["current_reading"]) - Decimal(share["previous_reading"])
             items.append({"category": row["category"], "rule": row["rule_label"],
-                          "amount": amount, "gas_volume": gas_volume, "pending": bool(row["error"])})
+                          "amount": amount - common.get(code, 0) if amount is not None else None,
+                          "gas_volume": gas_volume, "pending": bool(row["error"])})
         units.append({
             **unit, "draft": draft, "statement": previous, "charge": by_code.get(code),
             "items": items, "display_total": draft + estimated,
@@ -212,7 +216,7 @@ def history(request):
         return [
             item for item in data["expenses"]
             if (not category or str(item["category_id"]) == category)
-            and (not code or historical_code in item["participants"])
+            and (not code or historical_code in item["participants"] or historical_code in item["allocations"])
         ]
 
     def amount(items, data):

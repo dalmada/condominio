@@ -25,6 +25,23 @@ def _reconcile(quotas, amount):
     return floors
 
 
+def allocate_water_with_common(amount_cents, invoice_volume, usages, common_usage, unit_codes):
+    billed = _number(invoice_volume, "o volume faturado em m³")
+    measured = sum(usages.values()) + common_usage
+    if billed != measured:
+        raise ValidationError("O consumo medido, incluindo as áreas comuns, diverge do faturado. Confira as leituras e o volume faturado.")
+    if not billed:
+        raise ValidationError("Consumo total medido igual a zero. Revise as leituras e o volume faturado.")
+    if len(unit_codes) != 4:
+        raise ValidationError("O rateio da água comum exige quatro apartamentos cadastrados.")
+
+    common_total = int(amount_cents * Fraction(common_usage) / billed + Fraction(1, 2))
+    common = _reconcile(dict.fromkeys(unit_codes, Fraction(common_total, len(unit_codes))), common_total)
+    private = _reconcile({code: amount_cents * Fraction(usage) / billed for code, usage in usages.items()},
+                         amount_cents - common_total)
+    return private, common
+
+
 def allocate(amount_cents, rule, shares, *, fixed_cents=0, invoice_volume=None,
              variance_action="", variance_reason=""):
     """Return {unit code: cents}; shares maps codes to percent and reading fields."""

@@ -150,6 +150,9 @@
                   {% if row.water_price_per_m3 %}
                     <p>Tarifa da água: R$ {{ row.water_price_per_m3 }} por m³ (valor da fatura ÷ volume faturado)</p>
                   {% endif %}
+                  {% if row.common_water_volume %}
+                    <p>Água das áreas comuns: {{ row.common_water_volume|volume }} m³</p>
+                  {% endif %}
                   {% if row.variance_reason %}
                     <p>{{ row.variance_reason }}</p>
                   {% endif %}
@@ -160,11 +163,13 @@
                     <div>
                       Apto {{ code }} · {{ calculation.cold|volume }} m³ fria + {{ calculation.hot|volume }} m³ quente
                       = {{ calculation.consumption|volume }} m³ × R$ {{ row.water_price_per_m3 }}/m³
-                      {% for allocated_code, value in row.allocations.items %}
-                        {% if allocated_code == code %} · <b>{{ value|money }}</b>{% endif %}
-                      {% empty %}
+                      {% if row.common_water_allocations or row.error %}
                         · <b>{{ calculation.cents|money }}</b>
-                      {% endfor %}
+                      {% else %}
+                        {% for allocated_code, value in row.allocations.items %}
+                          {% if allocated_code == code %} · <b>{{ value|money }}</b>{% endif %}
+                        {% endfor %}
+                      {% endif %}
                     </div>
                   {% endfor %}
                 {% else %}
@@ -172,6 +177,12 @@
                   <span class="share">Apto {{ code }} <b>{{ value|money }}</b>
                   </span>
                 {% endfor %}
+                {% endif %}
+                {% if row.common_water_allocations %}
+                  <p>Parcela de água das áreas comuns por apartamento</p>
+                  {% for code, value in row.common_water_allocations.items %}
+                    <span class="share">Apto {{ code }} <b>{{ value|money }}</b></span>
+                  {% endfor %}
                 {% endif %}
                 {% if period.state != "closed" %}
                   <p>

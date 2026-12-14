@@ -177,6 +177,8 @@ class ExpenseForm(ShareFields, forms.Form):
     rule = forms.ChoiceField(label="Critério de divisão", choices=[("", "Escolha o critério"), *Rule.choices])
     fixed_amount = BRMoneyField(label="Parcela fixa ou comum (R$)", decimal_places=2, max_digits=11, min_value=0, required=False)
     invoice_volume = BRDecimalField(label="Volume faturado (m³)", decimal_places=4, max_digits=16, min_value=0, required=False)
+    common_previous = BRDecimalField(label="Leitura anterior (m³)", decimal_places=4, max_digits=16, min_value=0, required=False)
+    common_current = BRDecimalField(label="Leitura atual (m³)", decimal_places=4, max_digits=16, min_value=0, required=False)
     attachment = forms.FileField(label="Foto ou PDF (opcional)", required=False, help_text="PDF, JPEG ou PNG de até 10 MB.",
                                  widget=forms.FileInput(attrs={"accept": ".pdf,.png,.jpg,.jpeg"}))
     remove_attachment = forms.BooleanField(label="Remover o anexo atual", required=False)
@@ -189,6 +191,9 @@ class ExpenseForm(ShareFields, forms.Form):
         selected_category = expense.category if expense else preset
         if self.is_bound:
             selected_category = next((category for category in categories if str(category.pk) == self.data.get("category")), None)
+        self.common_water_enabled = bool(selected_category and selected_category.allows_metering and not selected_category.gas_tariff)
+        for field in ("common_previous", "common_current"):
+            self.fields[field].disabled = not self.common_water_enabled
         self.fields["rule"].choices = [("", "Escolha o critério"), *rule_choices(selected_category)]
         if expense is None:
             shares, readings = {}, {}
@@ -201,6 +206,9 @@ class ExpenseForm(ShareFields, forms.Form):
                 self.initial[field] = getattr(expense, field)
             self.initial.update(category=expense.category_id, amount=Decimal(expense.amount_cents) / 100,
                                 fixed_amount=Decimal(expense.fixed_cents) / 100)
+            common_meter = expense.baseline.get("common_water_meter", {})
+            self.initial.update(common_previous=common_meter.get("previous"),
+                                common_current=common_meter.get("current"))
             entries = list(expense.shares.select_related("unit"))
             shares = {row.unit.code: row.percentage for row in entries}
             readings = {row.unit.code: (row.previous_reading, row.current_reading, row.hot_previous_reading, row.hot_current_reading) for row in entries}
@@ -251,6 +259,13 @@ class ExpenseForm(ShareFields, forms.Form):
             self.add_error("fixed_amount", "Informe a parcela fixa da fatura.")
         tariff_applies = category and category.gas_tariff and rule in (Rule.MEASURED, Rule.MIXED)
         if category and category.allows_metering and not category.gas_tariff and rule in (Rule.MEASURED, Rule.MIXED):
+            previous, current = data.get("common_previous"), data.get("common_current")
+            if previous is not None and current is None and "common_current" not in self.errors:
+                self.add_error("common_current", "Informe a leitura atual do medidor das áreas comuns.")
+            if current is not None and previous is None and "common_previous" not in self.errors:
+                self.add_error("common_previous", "Informe a leitura anterior do medidor das áreas comuns.")
+            if previous is not None and current is not None and current < previous:
+                self.add_error("common_current", "A leitura atual deve ser igual ou superior à anterior.")
             for unit in self.units:
                 if unit.code not in shares:
                     continue

@@ -7,7 +7,7 @@ from django.test import TestCase, override_settings
 from django.urls import reverse
 
 from .models import AuditEvent, Category, Expense, Period, Rule, Unit
-from .services import preview_period
+from .services import begin_revision, close_period, preview_period
 
 
 class EntryWorkflowsTests(TestCase):
@@ -155,6 +155,50 @@ class EntryWorkflowsTests(TestCase):
         self.assertEqual(self.client.post(edit_url, {**data, hot_current: "00000,10"}).status_code, 302)
         self.assertIn("leitura atual de água quente", preview_period(self.period)["errors"][0])
 
+
+    def test_common_water_is_reconciled_and_itemized_for_all_four_apartments(self):
+        water = Category.objects.get(name="Água")
+        data = self.expense_data()
+        data.update(category=water.pk, amount="100,03", rule=Rule.MEASURED, invoice_volume="10",
+                    consumed_from="2026-11-01", consumed_to="2026-11-30",
+                    common_previous="10,00", common_current="14,00")
+        for unit in self.units[:3]:
+            data.update({f"previous_{unit.pk}": "0001,00", f"current_{unit.pk}": "0002,00",
+                         f"hot_previous_{unit.pk}": "00000,00", f"hot_current_{unit.pk}": "00001,00"})
+        data.pop(f"participates_{self.units[-1].pk}")
+        preset_url = f"{self.create_url}?categoria={water.pk}"
+        self.assertContains(self.client.get(preset_url), "Medidor de água das áreas comuns")
+        self.assertContains(self.client.post(self.create_url, {**data, "common_current": ""}),
+                            "Informe a leitura atual do medidor das áreas comuns.")
+        self.assertContains(self.client.post(self.create_url, {**data, "common_current": "9,00"}),
+                            "A leitura atual deve ser igual ou superior à anterior.")
+
+        self.assertEqual(self.client.post(self.create_url, {**data, "invoice_volume": "6"}).status_code, 302)
+        expense = Expense.objects.get()
+        self.assertIn("incluindo as áreas comuns", preview_period(self.period)["errors"][0])
+        edit = reverse("expense_edit", args=[expense.pk])
+        self.assertEqual(self.client.post(edit, data).status_code, 302)
+        preview = preview_period(self.period)
+        self.assertFalse(preview["errors"])
+        self.assertEqual(preview["allocated_total"], 10003)
+        self.assertEqual(preview["expenses"][0]["common_water_allocations"],
+                         {"101": 1001, "201": 1000, "301": 1000, "401": 1000})
+
+        actor = get_user_model().objects.get(username="admin")
+        closing = close_period(self.period, actor, expected_version=0)
+        first = closing.statements.get(code="101")
+        last = closing.statements.get(code="401")
+        self.assertEqual([item["share_cents"] for item in first.items], [2001, 1001])
+        self.assertEqual([(item["description"], item["share_cents"]) for item in last.items],
+                         [("Água das áreas comuns", 1000)])
+        self.assertContains(self.client.get(reverse("statement", args=[first.pk])), "Água das áreas comuns")
+        breakdown = reverse("unit_breakdown", args=[self.period.pk, last.unit_id])
+        self.assertContains(self.client.get(breakdown), "Água das áreas comuns")
+
+        begin_revision(self.period, actor, "Conferir leituras", expected_version=1)
+        self.assertEqual(preview_period(self.period)["expenses"][0]["common_water_allocations"],
+                         preview["expenses"][0]["common_water_allocations"])
+        self.assertEqual(self.client.get(edit).context["form"]["common_current"].value(), "14.00")
 
     def test_metered_rules_only_available_for_water_and_gas(self):
         for category in Category.objects.all():
