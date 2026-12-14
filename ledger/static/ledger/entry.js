@@ -7,11 +7,14 @@
   const defaultsNode = document.getElementById("entry-category-defaults");
   const defaults = defaultsNode ? JSON.parse(defaultsNode.textContent) : {};
 
-  const readings = form.querySelectorAll('[name^="previous_"], [name^="current_"], [name^="hot_previous_"], [name^="hot_current_"]');
+  const readings = form.querySelectorAll(
+    '[name^="previous_"], [name^="current_"], [name^="hot_previous_"], [name^="hot_current_"], [name="common_previous"], [name="common_current"]',
+  );
 
   for (const input of readings) {
     input.addEventListener("input", () => {
-      if (!input.hasAttribute("pattern")) return;
+      if (!input.dataset.readingPattern) return;
+      input.pattern = input.dataset.readingPattern;
       const places = Number(input.dataset.readingPlaces);
       const whole = Number(input.dataset.readingWhole);
       const value = input.value;
@@ -104,22 +107,33 @@
       form.querySelector("[data-manual-amount]").hidden = usesTariff;
       form.elements.amount.disabled = usesTariff;
       for (const input of readings) {
-        const mask = metered && (usesTariff || water);
-        if (!input.name.startsWith("hot_")) {
+        const common = input.name.startsWith("common_");
+        const hot = input.name.startsWith("hot_");
+        const mask = metered && (water || (usesTariff && !common));
+        if (!hot && !common) {
           input.labels[0].textContent = water
             ? (input.name.startsWith("previous_") ? "Água fria · anterior (m³)" : "Água fria · atual (m³)")
             : (input.name.startsWith("previous_") ? "Leitura anterior (m³)" : "Leitura atual (m³)");
         }
         input.inputMode = mask ? "numeric" : "decimal";
-        const whole = water && !input.name.startsWith("hot_") ? 4 : 5;
+        const whole = water && !hot ? 4 : 5;
         input.placeholder = mask ? (water ? "0".repeat(whole) + ",00" : "00001,764") : "";
         if (mask) {
           const places = water ? 2 : 3;
           input.dataset.readingPlaces = places;
           input.dataset.readingWhole = whole;
-          input.pattern = `[0-9]{${whole}},[0-9]{${places}}`;
+          const pattern = `[0-9]{${whole}},[0-9]{${places}}`;
+          input.dataset.readingPattern = pattern;
+          // Preserve an unchanged reading saved before the common meter had a mask.
+          if (common && input.value && input.value === input.defaultValue &&
+              !new RegExp(`^${pattern}$`).test(input.value)) {
+            input.removeAttribute("pattern");
+          } else {
+            input.pattern = pattern;
+          }
           input.title = water ? `${whole} dígitos, vírgula e dois decimais.` : "Cinco dígitos, vírgula e três decimais.";
         } else {
+          delete input.dataset.readingPattern;
           input.removeAttribute("pattern");
           input.removeAttribute("title");
         }

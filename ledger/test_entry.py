@@ -161,7 +161,7 @@ class EntryWorkflowsTests(TestCase):
         data = self.expense_data()
         data.update(category=water.pk, amount="100,03", rule=Rule.MEASURED, invoice_volume="10",
                     consumed_from="2026-11-01", consumed_to="2026-11-30",
-                    common_previous="10,00", common_current="14,00")
+                    common_previous="0010,00", common_current="0014,00")
         for unit in self.units[:3]:
             data.update({f"previous_{unit.pk}": "0001,00", f"current_{unit.pk}": "0002,00",
                          f"hot_previous_{unit.pk}": "00000,00", f"hot_current_{unit.pk}": "00001,00"})
@@ -198,7 +198,9 @@ class EntryWorkflowsTests(TestCase):
         begin_revision(self.period, actor, "Conferir leituras", expected_version=1)
         self.assertEqual(preview_period(self.period)["expenses"][0]["common_water_allocations"],
                          preview["expenses"][0]["common_water_allocations"])
-        self.assertEqual(self.client.get(edit).context["form"]["common_current"].value(), "14.00")
+        form = self.client.get(edit).context["form"]
+        self.assertEqual(form["common_previous"].value(), "0010,00")
+        self.assertEqual(form["common_current"].value(), "0014,00")
 
     def test_metered_rules_only_available_for_water_and_gas(self):
         for category in Category.objects.all():

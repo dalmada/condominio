@@ -207,8 +207,11 @@ class ExpenseForm(ShareFields, forms.Form):
             self.initial.update(category=expense.category_id, amount=Decimal(expense.amount_cents) / 100,
                                 fixed_amount=Decimal(expense.fixed_cents) / 100)
             common_meter = expense.baseline.get("common_water_meter", {})
-            self.initial.update(common_previous=common_meter.get("previous"),
-                                common_current=common_meter.get("current"))
+            for reading, stored in common_meter.items():
+                value = Decimal(stored)
+                if value < 10000 and value == round(value, 2):
+                    stored = f"{value:07.2f}".replace(".", ",")
+                self.initial[f"common_{reading}"] = stored
             entries = list(expense.shares.select_related("unit"))
             shares = {row.unit.code: row.percentage for row in entries}
             readings = {row.unit.code: (row.previous_reading, row.current_reading, row.hot_previous_reading, row.hot_current_reading) for row in entries}
