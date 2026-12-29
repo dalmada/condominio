@@ -54,6 +54,9 @@
 .entry-unit .field {
   margin: 0;
 }
+.entry-form .entry-unit .field input[readonly] {
+  background: var(--paper);
+}
 .entry-form .actions {
   display: flex;
   flex-wrap: wrap;

@@ -10,6 +10,19 @@
   const readings = form.querySelectorAll(
     '[name^="previous_"], [name^="current_"], [name^="hot_previous_"], [name^="hot_current_"], [name="common_previous"], [name="common_current"]',
   );
+  const previousInputs = Array.from(form.querySelectorAll('[name^="previous_"], [name^="hot_previous_"]'));
+  const carriedNote = form.querySelector("[data-carried-note]");
+  const manualPrevious = new Map();
+  let activeCategory = category?.value;
+
+  function updatePreviousReadings() {
+    const carried = defaults[category.value]?.previous_readings?.values ?? {};
+    const manual = manualPrevious.get(category.value) ?? {};
+    for (const input of previousInputs) {
+      input.readOnly = Object.hasOwn(carried, input.name);
+      input.value = carried[input.name] ?? manual[input.name] ?? "";
+    }
+  }
 
   for (const input of readings) {
     input.addEventListener("input", () => {
@@ -35,7 +48,15 @@
 
   const gasSummary = form.querySelector("[data-gas-summary]");
   const reais = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
-  const cubicMeters = new Intl.NumberFormat("pt-BR", { minimumFractionDigits: 3 });
+  const cubicMeters = new Intl.NumberFormat("pt-BR", { minimumFractionDigits: 3, maximumFractionDigits: 4 });
+  const gasReadingPattern = /^[0-9]{5},[0-9]{3}$/;
+  const storedReadingPattern = /^[0-9]+(?:,[0-9]{1,4})?$/;
+  const ticksPerMeter = 10000n;
+
+  function readingTicks(value) {
+    const [whole, fraction = ""] = value.split(",");
+    return BigInt(whole + fraction.padEnd(4, "0"));
+  }
 
   function updateGasPreview() {
     if (!gasSummary) return;
@@ -50,23 +71,25 @@
       output.hidden = !selected;
       if (!selected) continue;
       participants++;
-      const previous = row.querySelector('[name^="previous_"]').value;
+      const previousInput = row.querySelector('[name^="previous_"]');
+      const previous = previousInput.value;
       const current = row.querySelector('[name^="current_"]').value;
-      if (![previous, current].every((value) => /^[0-9]{5},[0-9]{3}$/.test(value))) {
+      const previousPattern = previousInput.readOnly ? storedReadingPattern : gasReadingPattern;
+      if (!previousPattern.test(previous) || !gasReadingPattern.test(current)) {
         output.textContent = "Aguardando leituras";
         continue;
       }
-      const usage = BigInt(current.replace(",", "")) - BigInt(previous.replace(",", ""));
+      const usage = readingTicks(current) - readingTicks(previous);
       if (usage < 0n) {
         output.textContent = "Confira as leituras";
         continue;
       }
-      complete.push({ code: row.dataset.code, output, usage, cents: (usage * tariff + 500n) / 1000n });
+      complete.push({ code: row.dataset.code, output, usage, cents: (usage * tariff + ticksPerMeter / 2n) / ticksPerMeter });
     }
 
     const ready = participants > 0 && complete.length === participants;
     const volume = complete.reduce((sum, row) => sum + row.usage, 0n);
-    const total = (volume * tariff + 500n) / 1000n;
+    const total = (volume * tariff + ticksPerMeter / 2n) / ticksPerMeter;
     if (ready && volume > 0n) {
       // Match the server's largest-remainder split of the total in cents.
       for (const row of complete) {
@@ -81,7 +104,7 @@
       for (const row of complete.slice(0, Number(remaining))) row.cents++;
     }
     for (const row of complete) {
-      row.output.textContent = `${cubicMeters.format(Number(row.usage) / 1000)} m³ · ${reais.format(Number(row.cents) / 100)}`;
+      row.output.textContent = `${cubicMeters.format(Number(row.usage) / Number(ticksPerMeter))} m³ · ${reais.format(Number(row.cents) / 100)}`;
     }
     gasSummary.querySelector("[data-gas-total]").textContent = ready
       ? reais.format(Number(total) / 100)
@@ -125,8 +148,8 @@
           const pattern = `[0-9]{${whole}},[0-9]{${places}}`;
           input.dataset.readingPattern = pattern;
           // Preserve an unchanged reading saved before the common meter had a mask.
-          if (common && input.value && input.value === input.defaultValue &&
-              !new RegExp(`^${pattern}$`).test(input.value)) {
+          if (input.readOnly || (common && input.value && input.value === input.defaultValue &&
+              !new RegExp(`^${pattern}$`).test(input.value))) {
             input.removeAttribute("pattern");
           } else {
             input.pattern = pattern;
@@ -139,6 +162,11 @@
         }
       }
     }
+    if (carriedNote) {
+      const month = defaults[category.value]?.previous_readings?.month;
+      carriedNote.hidden = !previousInputs.some((input) => input.readOnly && !input.disabled);
+      carriedNote.textContent = month ? `Leituras bloqueadas foram copiadas da competência ${month}.` : "";
+    }
     updateGasPreview();
   }
 
@@ -146,6 +174,11 @@
 
   if (category) {
     category.addEventListener("change", () => {
+      manualPrevious.set(activeCategory, Object.fromEntries(
+        previousInputs.filter((input) => !input.readOnly).map((input) => [input.name, input.value]),
+      ));
+      activeCategory = category.value;
+      updatePreviousReadings();
       const preset = defaults[category.value];
       if (preset) {
         rule.replaceChildren(

@@ -1,5 +1,6 @@
 import hashlib
 import json
+from datetime import timedelta
 from pathlib import Path
 
 from django.contrib import messages
@@ -12,7 +13,7 @@ from django.utils import timezone
 from django.views.decorators.http import require_GET, require_http_methods
 
 from .access import admin_required
-from .entry_forms import GAS_PRICE_CENTS, CategoryForm, ExpenseForm, PeriodForm, UnitForm, rule_choices
+from .entry_forms import GAS_PRICE_CENTS, CategoryForm, ExpenseForm, PeriodForm, UnitForm, format_unit_reading, rule_choices
 from .models import Category, Expense, ExpenseShare, Period, Rule, Unit
 from .services import log_event
 
@@ -142,6 +143,10 @@ def _save_expense(expense, form):
         }
     else:
         baseline.pop("common_water_meter", None)
+    if metered and form.carried_readings.get("values"):
+        baseline["carried_readings"] = form.carried_readings
+    else:
+        baseline.pop("carried_readings", None)
     if baseline != expense.baseline:
         expense.baseline = baseline
         expense.save(update_fields=["baseline"])
@@ -204,6 +209,27 @@ def _duplicate_review(request, period, expense, form):
             "pending_attachment": state["filename"]}
 
 
+def _previous_unit_readings(period):
+    previous_month = (period.month - timedelta(days=1)).replace(day=1)
+    rows = Expense.objects.filter(
+        period__month=previous_month, category__allows_metering=True, rule__in=(Rule.MEASURED, Rule.MIXED),
+    ).values_list(
+        "category_id", "pk", "category__gas_tariff", "shares__unit_id",
+        "shares__current_reading", "shares__hot_current_reading",
+    )
+    by_category = {}
+    for category_id, expense_id, gas, unit_id, current, hot_current in rows:
+        values = by_category.setdefault(category_id, {}).setdefault(expense_id, {})
+        if current is not None:
+            values[f"previous_{unit_id}"] = format_unit_reading(current, gas=gas)
+        if not gas and hot_current is not None:
+            values[f"hot_previous_{unit_id}"] = format_unit_reading(hot_current, gas=False, hot=True)
+    return {
+        category_id: {"month": previous_month.strftime("%m/%Y"), "values": next(iter(expenses.values()))}
+        for category_id, expenses in by_category.items() if len(expenses) == 1
+    }
+
+
 def _expense_form(request, period, expense):
     if period.state == "closed":
         return _closed_redirect(request, period)
@@ -211,7 +237,8 @@ def _expense_form(request, period, expense):
     categories = Category.objects.order_by("pk")
     preset = next((category for category in categories if str(category.pk) == request.GET.get("categoria")), None)
     form = ExpenseForm(request.POST if request.method == "POST" else None, request.FILES or None,
-                       units=units, categories=categories, expense=expense, preset=preset)
+                       units=units, categories=categories, expense=expense, preset=preset,
+                       previous_readings=_previous_unit_readings(period))
     review = _duplicate_review(request, period, expense, form)
     if request.method == "POST" and form.is_valid() and not review:
         creating = expense is None
@@ -223,7 +250,9 @@ def _expense_form(request, period, expense):
         messages.success(request, "Lançamento salvo.")
         return redirect("period_detail", pk=period.pk)
     defaults = {cat.pk: {"supplier": cat.supplier, "rule": cat.default_rule,
-                         "gas_tariff": cat.gas_tariff, "water": cat.allows_metering and not cat.gas_tariff, "choices": rule_choices(cat), "shares": cat.default_shares or {}} for cat in categories}
+                         "gas_tariff": cat.gas_tariff, "water": cat.allows_metering and not cat.gas_tariff,
+                         "choices": rule_choices(cat), "shares": cat.default_shares or {},
+                         "previous_readings": form.reading_defaults.get(cat.pk)} for cat in categories}
     return render(request, "ledger/entry/expense.html", {"period": period, "expense": expense,
                                                          "form": form, "defaults": defaults, "gas_price_cents": GAS_PRICE_CENTS, **review})
 

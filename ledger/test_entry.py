@@ -1,5 +1,6 @@
 import tempfile
 from datetime import date
+from decimal import Decimal
 
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -331,3 +332,82 @@ class EntryWorkflowsTests(TestCase):
             expense.consumed_from = date(2026, 11, 1)
             expense.save(update_fields=["consumed_from"])
             self.assertFalse(preview_period(self.period)["errors"])
+
+
+    def test_gas_carries_and_locks_saved_readings_across_years(self):
+        self.period.month = date(2026, 12, 1)
+        self.period.save(update_fields=["month"])
+        january = Period.objects.create(month=date(2027, 1, 1), due_on=date(2027, 2, 8))
+        url = reverse("expense_create", args=[january.pk])
+        gas = Category.objects.get(name="Gás")
+        readings = {f"{key}_{unit.pk}": value for unit in self.units
+                    for key, value in (("previous", "00000,000"), ("current", "00001,000"))}
+        data = {**self.expense_data(), **readings, "category": gas.pk, "rule": Rule.MEASURED}
+        self.assertEqual(self.client.post(self.create_url, data).status_code, 302)
+        previous = self.period.expenses.get()
+        unit = self.units[0]
+        previous.shares.filter(unit=unit).update(current_reading=Decimal("1.0005"))
+
+        name = f"previous_{unit.pk}"
+        form = self.client.get(url, {"categoria": gas.pk}).context["form"]
+        self.assertTrue(form.fields[name].disabled)
+        self.assertEqual(form[name].value(), "1,0005")
+        self.assertEqual(form.carried_readings["month"], "12/2026")
+        self.assertFalse(form.fields[f"current_{unit.pk}"].disabled)
+        next_data = {field: value for field, value in data.items() if not field.startswith("previous_")}
+        next_data.update({name: "99999,999", f"current_{unit.pk}": "00002,000"})
+        self.assertEqual(self.client.post(url, next_data).status_code, 302)
+        expense = january.expenses.get()
+        self.assertEqual(expense.amount_cents, 2199)
+        self.assertEqual(expense.shares.get(unit=unit).previous_reading, Decimal("1.0005"))
+
+        previous.shares.filter(unit=unit).update(current_reading=Decimal("1.1000"))
+        edit = reverse("expense_edit", args=[expense.pk])
+        self.assertEqual(self.client.post(edit, next_data).status_code, 302)
+        self.assertEqual(expense.shares.get(unit=unit).previous_reading, Decimal("1.0005"))
+
+    def test_water_carries_each_apartment_meter_with_a_saved_reading(self):
+        december = Period.objects.create(month=date(2026, 12, 1), due_on=date(2027, 1, 8))
+        url = reverse("expense_create", args=[december.pk])
+        water = Category.objects.get(name="Água")
+        first, second = self.units[:2]
+        data = {**self.expense_data(), "category": water.pk, "rule": Rule.MEASURED,
+                f"current_{first.pk}": "0010,00", f"hot_current_{first.pk}": "00000,00",
+                f"hot_current_{second.pk}": "00001,25"}
+        self.assertEqual(self.client.post(self.create_url, data).status_code, 302)
+        page = self.client.get(url, {"categoria": water.pk})
+        self.assertContains(page, "Leituras bloqueadas foram copiadas da competência 11/2026.")
+        form = page.context["form"]
+        self.assertEqual(form[f"previous_{first.pk}"].value(), "0010,00")
+        self.assertEqual(form[f"hot_previous_{first.pk}"].value(), "00000,00")
+        self.assertEqual(form[f"hot_previous_{second.pk}"].value(), "00001,25")
+        self.assertFalse(form.fields[f"previous_{second.pk}"].disabled)
+        self.assertFalse(form.fields["common_previous"].disabled)
+
+        data.update({f"previous_{first.pk}": "inválido", f"current_{first.pk}": "0012,00",
+                     f"previous_{second.pk}": "0004,50"})
+        self.assertEqual(self.client.post(url, data).status_code, 302)
+        expense = december.expenses.get()
+        first_share = expense.shares.get(unit=first)
+        second_share = expense.shares.get(unit=second)
+        self.assertEqual(first_share.previous_reading, Decimal("10"))
+        self.assertEqual(first_share.hot_previous_reading, Decimal(0))
+        self.assertEqual(second_share.previous_reading, Decimal("4.5"))
+        self.assertEqual(second_share.hot_previous_reading, Decimal("1.25"))
+
+    def test_only_the_immediately_previous_month_supplies_unambiguous_readings(self):
+        water = Category.objects.get(name="Água")
+        name = f"previous_{self.units[0].pk}"
+        data = {**self.expense_data(), "category": water.pk, "rule": Rule.MEASURED,
+                f"current_{self.units[0].pk}": "0010,00"}
+        self.assertEqual(self.client.post(self.create_url, data).status_code, 302)
+
+        january = Period.objects.create(month=date(2027, 1, 1), due_on=date(2027, 2, 8))
+        url = reverse("expense_create", args=[january.pk])
+        self.assertFalse(self.client.get(url, {"categoria": water.pk}).context["form"].fields[name].disabled)
+
+        data["supplier"] = "Outro fornecedor"
+        self.assertEqual(self.client.post(self.create_url, data).status_code, 302)
+        december = Period.objects.create(month=date(2026, 12, 1), due_on=date(2027, 1, 8))
+        url = reverse("expense_create", args=[december.pk])
+        self.assertFalse(self.client.get(url, {"categoria": water.pk}).context["form"].fields[name].disabled)

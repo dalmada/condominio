@@ -1,6 +1,11 @@
 <fieldset class="entry-group">
     <legend>Unidades participantes</legend>
     <p class="entry-help">A ocupação é informativa. Selecione as unidades que participam deste rateio.</p>
+    {% if form.carried_readings.values %}
+        <p class="entry-help" data-carried-note>Leituras bloqueadas foram copiadas da competência {{ form.carried_readings.month }}.</p>
+    {% elif form.category %}
+        <p class="entry-help" data-carried-note hidden></p>
+    {% endif %}
     {% for row in form.unit_rows %}
         <div class="entry-unit" data-code="{{ row.unit.code }}">
             <div class="entry-unit-name"><strong>{{ row.unit.code }}{% if row.unit.display_name %} · {{ row.unit.display_name }}{% endif %}</strong><small>{% if row.unit.occupied %}Ocupado{% else %}Vazio{% endif %}</small></div>

@@ -63,6 +63,14 @@ def rule_choices(category):
     return [(value, label) for value, label in Rule.choices if value in (Rule.EQUAL, Rule.PERCENT)]
 
 
+def format_unit_reading(value, *, gas, hot=False):
+    places = 3 if gas else 2
+    whole = 5 if gas or hot else 4
+    if value == round(value, places):
+        return f"{value:0{whole + 1 + places}.{places}f}".replace(".", ",")
+    return format(value.normalize(), "f").replace(".", ",")
+
+
 class UnitForm(forms.ModelForm):
     occupied = forms.TypedChoiceField(label="Situação de ocupação", coerce=lambda value: value == "True",
                                       choices=(("True", "Ocupado"), ("False", "Vazio")))
@@ -183,7 +191,7 @@ class ExpenseForm(ShareFields, forms.Form):
                                  widget=forms.FileInput(attrs={"accept": ".pdf,.png,.jpg,.jpeg"}))
     remove_attachment = forms.BooleanField(label="Remover o anexo atual", required=False)
 
-    def __init__(self, *args, units, categories, expense=None, preset=None, **kwargs):
+    def __init__(self, *args, units, categories, previous_readings, expense=None, preset=None, **kwargs):
         super().__init__(*args, **kwargs)
         self.expense = expense
         self.fields["category"].queryset = categories
@@ -220,14 +228,33 @@ class ExpenseForm(ShareFields, forms.Form):
             self.initial["rule"] = Rule.MEASURED
         self.add_unit_fields(units, shares, readings)
         if selected_category and selected_category.allows_metering:
-            places = 3 if selected_category.gas_tariff else 2
             for row in self.unit_rows:
                 for key in ("previous", "current", "hot_previous", "hot_current"):
-                    whole = 5 if selected_category.gas_tariff or key.startswith("hot_") else 4
-                    name = row[key].name
-                    value = self.fields[name].initial
-                    if value is not None and value == round(value, places):
-                        self.fields[name].initial = f"{value:0{whole + 1 + places}.{places}f}".replace(".", ",")
+                    field = self.fields[row[key].name]
+                    if field.initial is not None:
+                        field.initial = format_unit_reading(
+                            field.initial, gas=selected_category.gas_tariff, hot=key.startswith("hot_"),
+                        )
+        self.reading_defaults = previous_readings.copy()
+        if expense:
+            category_id = expense.category_id
+            saved = expense.baseline.get("carried_readings")
+            if saved:
+                self.reading_defaults[category_id] = saved
+            elif category_id in self.reading_defaults:
+                source = self.reading_defaults[category_id]
+                # Keep manually entered readings on expenses saved before the carryover.
+                self.reading_defaults[category_id] = {
+                    **source,
+                    "values": {name: value for name, value in source["values"].items()
+                               if self.fields[name].initial is None},
+                }
+        self.carried_readings = self.reading_defaults.get(selected_category.pk, {}) if selected_category else {}
+        for name, value in self.carried_readings.get("values", {}).items():
+            field = self.fields[name]
+            field.initial = value
+            field.disabled = True
+            field.widget.attrs["readonly"] = True
         if self.is_bound:
             active_rule = self.data.get("rule")
             self.fields["fixed_amount"].disabled = active_rule != Rule.MIXED
@@ -276,7 +303,7 @@ class ExpenseForm(ShareFields, forms.Form):
                     name = f"{key}_{unit.pk}"
                     raw = self.data.get(name, "")
                     whole = 5 if key.startswith("hot_") else 4
-                    if raw and not re.fullmatch(rf"[0-9]{{{whole}}},[0-9]{{2}}", raw):
+                    if not self.fields[name].disabled and raw and not re.fullmatch(rf"[0-9]{{{whole}}},[0-9]{{2}}", raw):
                         example = f"{14:0{whole}d},77"
                         self.add_error(name, f"Use {whole} dígitos, vírgula e dois decimais. Ex.: {example}.")
         if tariff_applies:
@@ -286,7 +313,7 @@ class ExpenseForm(ShareFields, forms.Form):
                     continue
                 for key in ("previous", "current"):
                     name = f"{key}_{unit.pk}"
-                    if not re.fullmatch(r"[0-9]{5},[0-9]{3}", self.data.get(name, "")):
+                    if not self.fields[name].disabled and not re.fullmatch(r"[0-9]{5},[0-9]{3}", self.data.get(name, "")):
                         self.add_error(name, "Use cinco dígitos, vírgula e três decimais. Ex.: 00001,764.")
                 previous = data.get(f"previous_{unit.pk}")
                 current = data.get(f"current_{unit.pk}")
